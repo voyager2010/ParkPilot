@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createWorker } from 'tesseract.js'
 import {
   recognizeIndianPlate,
@@ -10,9 +10,10 @@ function App() {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
   const workerRef = useRef(null)
+  const scanningRef = useRef(false)
   const [cameraOn, setCameraOn] = useState(false)
   const [registration, setRegistration] = useState('')
-  const [status, setStatus] = useState('Open the camera, then scan a number plate.')
+  const [status, setStatus] = useState('Open the camera and hold a number plate inside the frame for automatic scanning.')
   const [scanning, setScanning] = useState(false)
 
   useEffect(() => () => {
@@ -36,7 +37,7 @@ function App() {
       })
       streamRef.current = stream
       setCameraOn(true)
-      setStatus('Camera ready. Hold the number plate clearly in the frame.')
+      setStatus('Camera ready. Hold the number plate inside the frame; scanning will start automatically.')
     } catch (error) {
       setStatus(error.name === 'NotAllowedError'
         ? 'Camera permission denied. Allow camera access and try again.'
@@ -59,22 +60,42 @@ function App() {
     }
   }, [cameraOn])
 
-  async function scanPlate() {
+  const scanPlate = useCallback(async () => {
+    if (scanningRef.current) return
     const video = videoRef.current
     if (!video || video.readyState < 2) {
+      return
+    }
+
+    const camera = video.parentElement
+    if (!camera || !video.videoWidth || !video.videoHeight) {
       setStatus('Camera is not ready. Wait one second and scan again.')
       return
     }
 
+    scanningRef.current = true
     setScanning(true)
     setStatus('Scanning number plate…')
 
     try {
       const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
+      const scale = Math.max(
+        camera.clientWidth / video.videoWidth,
+        camera.clientHeight / video.videoHeight,
+      )
+      const displayedWidth = video.videoWidth * scale
+      const displayedHeight = video.videoHeight * scale
+      const offsetX = (displayedWidth - camera.clientWidth) / 2
+      const offsetY = (displayedHeight - camera.clientHeight) / 2
+      const left = Math.max(0, Math.round((camera.clientWidth * 0.12 + offsetX) / scale))
+      const top = Math.max(0, Math.round((camera.clientHeight * 0.36 + offsetY) / scale))
+      const right = Math.min(video.videoWidth, Math.round((camera.clientWidth * 0.88 + offsetX) / scale))
+      const bottom = Math.min(video.videoHeight, Math.round((camera.clientHeight * 0.64 + offsetY) / scale))
+      canvas.width = Math.max(1, right - left)
+      canvas.height = Math.max(1, bottom - top)
       const context = canvas.getContext('2d')
-      context.drawImage(video, 0, 0, canvas.width, canvas.height)
+      if (!context) throw new Error('Image processing is unavailable in this browser.')
+      context.drawImage(video, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height)
 
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92))
       if (!blob) throw new Error('Could not capture the camera image.')
@@ -97,9 +118,18 @@ function App() {
     } catch (error) {
       setStatus(error.message || 'Scanning failed. Please try again.')
     } finally {
+      scanningRef.current = false
       setScanning(false)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!cameraOn || registration) return undefined
+    const intervalId = window.setInterval(() => {
+      void scanPlate()
+    }, 2500)
+    return () => window.clearInterval(intervalId)
+  }, [cameraOn, registration, scanPlate])
 
   return (
     <main className="scanner">
